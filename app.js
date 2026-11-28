@@ -12,7 +12,7 @@ const Z = {
   pause:false, letzteLesung:'', lesungZaehler:0, lesungen:[], ignoriere:'', ignoriereBis:0, autoTimer:null, debug:false,
   suche:'', sortierung:'neu', typFilter:'', loeschSuche:''
 };
-const FELDER = ['name','nummer','setname','setcode','setId','localId','jahr','datum','serie','seltenheit','typ','kp','art','stufe','besonderheit','sprache','illustrator','bildDb'];
+const FELDER = ['name','nummer','setname','setcode','setId','localId','jahr','jahrArt','regelzeichen','datum','serie','seltenheit','typ','kp','art','stufe','besonderheit','sprache','illustrator','bildDb'];
 
 /* ---------- Hilfen ---------- */
 function toast(text, dauer){
@@ -392,6 +392,39 @@ async function kopfLesen(karte){
   if (zahlen.length) kp = zahlen[zahlen.length - 1];
   return { text: text, kp: kp };
 }
+/* Druckjahr lesen: die kleine ©-Zeile ganz unten auf der Karte („©2020 Pokémon …“). Bei alten Karten mit mehreren Jahren zählt das letzte. */
+const ZEICHEN_JAHR = ZEICHEN_KOPF + '©/,';
+function jahrStreifen(karte){ const W = karte.width, H = karte.height; return schwarzweiss(karte, 0, Math.round(H * 0.94), W, Math.round(H * 0.058), 2400); }
+async function jahrLesen(karte){
+  let text = '';
+  try { const w = await ocrBereit(); text = await textLesen(w, jahrStreifen(karte), ZEICHEN_JAHR); } catch (e) { text = ''; }
+  const jetzt = new Date().getFullYear();
+  const jahre = (text.match(/(?:19|20)\d{2}/g) || []).map(Number).filter(j => j >= 1995 && j <= jetzt + 1);
+  return { jahr: jahre.length ? jahre[jahre.length - 1] : null, text: text };
+}
+/* Promo-Reihen laufen über Jahre; dort sagt das Set-Datum nichts über die Karte. Dann hilft das Regelzeichen (D = 2020, E = 2021 …). */
+const REGEL_JAHR = { D: 2020, E: 2021, F: 2022, G: 2023, H: 2024, I: 2025, J: 2026 };
+function promoSet(k){ return /promo/i.test((k.setname || '') + ' ' + (k.setId || '')); }
+function jahrAnwenden(karte, gelesen){
+  const setJahr = karte.datum ? parseInt(karte.datum.slice(0, 4), 10) : null;
+  const jetzt = new Date().getFullYear();
+  if (gelesen && gelesen >= 1995 && gelesen <= jetzt + 1 && (!setJahr || (gelesen >= setJahr - 1 && gelesen <= setJahr + 15))) { karte.jahr = gelesen; karte.jahrArt = 'Karte'; return true; }
+  if (karte.jahrArt === 'Karte') return false;
+  const s = REGEL_JAHR[String(karte.regelzeichen || '').toUpperCase()];
+  if (promoSet(karte) && s) { karte.jahr = s; karte.jahrArt = 'Schätzung'; } else karte.jahrArt = 'Set';
+  return false;
+}
+/* Für schon gespeicherte Promokarten das Regelzeichen nachladen und das Jahr schätzen. */
+async function jahrNachtragen(k){
+  if (!promoSet(k) || k.jahrArt === 'Karte' || k.regelzeichen || !k.setId || !k.localId || !Z.konto) return false;
+  try {
+    const d = await karteDetails(k.setId + '-' + k.localId, k.sprache === 'Englisch' ? 'en' : 'de');
+    k.regelzeichen = d.regulationMark || '-';
+    const vorher = k.jahr + '/' + k.jahrArt; jahrAnwenden(k, null);
+    await Speicher.karteSpeichern(Z.konto.id, k);
+    return vorher !== k.jahr + '/' + k.jahrArt;
+  } catch (e) { return false; }
+}
 function buchstaben(s){
   return String(s || '').toUpperCase().replace(/Ä/g, 'A').replace(/Ö/g, 'O').replace(/Ü/g, 'U').replace(/É|È/g, 'E').replace(/[^A-Z]/g, '');
 }
@@ -557,13 +590,15 @@ async function karteAusDb(kurz, sprache, details){
   if (d.suffix) bes.push(d.suffix);
   if (d.variants && d.variants.holo && !d.variants.normal) bes.push('Holo');
   if (/Full Art|Illustration|Hyper|Secret|Shiny|Gold|Rainbow/i.test(d.rarity || '')) bes.push(d.rarity);
-  return {
+  const karte = {
     name: d.name || 'Karte', nummer: d.localId + (official ? '/' + official : ''), setname: d.set.name || s.name, setcode: d.set.id, setId: d.set.id, localId: d.localId,
     jahr: s.releaseDate ? parseInt(s.releaseDate.slice(0, 4), 10) : null, datum: s.releaseDate || '', serie: s.serie || '',
     seltenheit: d.rarity || '', typ: (d.types || [])[0] || '', kp: d.hp || null, art: d.category || 'Pokémon', stufe: d.stage || '',
     besonderheit: bes.join(', ') || 'keine', illustrator: d.illustrator || '', sprache: sprache === 'de' ? 'Deutsch' : 'Englisch',
-    bildDb: d.image ? d.image + '/high.webp' : ''
+    bildDb: d.image ? d.image + '/high.webp' : '', regelzeichen: d.regulationMark || ''
   };
+  jahrAnwenden(karte, Z.jahrGelesen || null);
+  return karte;
 }
 
 /* ---------- Nummer erkannt → Karte suchen ---------- */
@@ -580,6 +615,14 @@ async function nummerErkannt(nummer, karteCanvas, einzel){
   try {
     // Kopfzeile lesen, während die Datenbank antwortet (läuft parallel)
     const kopfP = karteCanvas ? kopfLesen(karteCanvas) : Promise.resolve({ text: '', kp: null });
+    Z.jahrGelesen = null;
+    const jahrP = karteCanvas ? kopfP.then(() => jahrLesen(karteCanvas)).then(r => {
+      Z.jahrGelesen = r.jahr;
+      if (Z.debug) $('#debugText').textContent += '\n[jahr] ' + (r.jahr || '?') + ' aus „' + r.text.trim().replace(/\s+/g, ' ').slice(0, 60) + '“';
+      // Kommt das Jahr erst nach der Anzeige, Zeile nachziehen
+      if (r.jahr && Z.aktuell && Z.aktuell.setId && jahrAnwenden(Z.aktuell, r.jahr)) $('#ergZeile2').textContent = [Z.aktuell.jahr, Z.aktuell.seltenheit, Z.aktuell.typ, Z.aktuell.kp ? Z.aktuell.kp + ' KP' : ''].filter(Boolean).join(' · ');
+      return r.jahr;
+    }).catch(() => null) : Promise.resolve(null);
     const erg = await kandidatenSuchen(nummer);
     if (!erg.passend.length) {
       if (einzel) { weiterLesen(nummer.anzeige + ' gelesen, noch nicht in der Datenbank gefunden, lese weiter …'); return; }
@@ -616,6 +659,7 @@ async function nummerErkannt(nummer, karteCanvas, einzel){
     const annehmen = urteil === 'passt' || (!einzel && urteil === 'unklar' && erg.passend.length === 1 && erg.genau && beste.kp !== false);
     if (annehmen) {
       Z.lesungen = []; piep('tick');
+      await Promise.race([jahrP, new Promise(r => setTimeout(r, 1500))]);
       const karte = await karteAusDb(beste.karte, beste.sprache, beste.details);
       karte.pruefung = pruefText(nummer, beste, ab.lesbar && !beste.ohneName, erg.genau);
       ergebnisZeigen(karte, foto); return;
@@ -1002,7 +1046,7 @@ function dialogZeigen(html, knoepfe){
 function dialogSchliessen(){ if (dialog.open) dialog.close(); dialog.removeAttribute('open'); }
 dialog.addEventListener('click', (ev) => { if (ev.target === dialog) dialogSchliessen(); });
 function detailZeigen(k){
-  const reihen = [['Nummer', k.nummer], ['Set', k.setname], ['Serie', k.serie], ['Jahr', k.jahr], ['Erschienen', datumText(k.datum)], ['Art', k.art], ['Typ', k.typ], ['KP', k.kp], ['Stufe', k.stufe], ['Seltenheit', k.seltenheit], ['Besonderheit', k.besonderheit], ['Sprache', k.sprache], ['Illustrator', k.illustrator], ['Anzahl', (k.anzahl || 1) + '×'], ['Gespeichert am', datumText(k.hinzugefuegt)]]
+  const reihen = [['Nummer', k.nummer], ['Set', k.setname], ['Serie', k.serie], ['Jahr', k.jahr ? String(k.jahr) + (k.jahrArt === 'Karte' ? ' (von der Karte gelesen)' : k.jahrArt === 'Schätzung' ? ' (geschätzt)' : '') : null], [promoSet(k) ? 'Reihe seit' : 'Erschienen', datumText(k.datum)], ['Art', k.art], ['Typ', k.typ], ['KP', k.kp], ['Stufe', k.stufe], ['Seltenheit', k.seltenheit], ['Besonderheit', k.besonderheit], ['Sprache', k.sprache], ['Illustrator', k.illustrator], ['Anzahl', (k.anzahl || 1) + '×'], ['Gespeichert am', datumText(k.hinzugefuegt)]]
     .filter(r => r[1] !== '' && r[1] != null);
   const bilder = (k.bildDb ? '<img src="' + esc(k.bildDb) + '" alt="">' : '') + (k.bild ? '<img src="' + k.bild + '" alt="">' : '');
   const html = '<h2>' + esc(k.name) + '</h2><div class="detail"><div class="bilder">' + (bilder || '<div class="platz">kein Foto</div>') + '</div><dl>' + reihen.map(r => '<dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd>').join('') + '<dt>Wert</dt><dd class="wert" id="detailWert">wird berechnet …</dd></dl></div>';
@@ -1013,6 +1057,7 @@ function detailZeigen(k){
   knoepfe.push(knopf('Löschen', 'gefahr', () => loeschenFragen(k)));
   dialogZeigen(html, knoepfe);
   wertEintragen(k, $('#detailWert'));
+  jahrNachtragen(k).then(geaendert => { if (geaendert && $('#detailWert')) detailZeigen(k); });
 }
 /* Set-Übersicht: alle Karten eines Sets aus der Datenbank, die eigenen markiert, die fehlenden grau. */
 const SetVoll = {};
@@ -1187,5 +1232,5 @@ async function start(){
 }
 start();
 // Nur zum Testen am PC (localhost): Lesefunktionen von außen erreichbar machen.
-if (location.hostname === 'localhost') window.__kartenTest = { detailZeigen, preisAusDetails, kurseHolen, nummerAusKarte, kopfLesen, namenAbgleichen, namensAehnlichkeit, bildAehnlichkeit, nummerErkannt, nummerParsen, streifenMachen, namensStreifen, preisHolen, kursHolen, kandidatenSuchen, setsAlle, setUebersicht, Z };
+if (location.hostname === 'localhost') window.__kartenTest = { jahrLesen, jahrAnwenden, detailZeigen, preisAusDetails, kurseHolen, nummerAusKarte, kopfLesen, namenAbgleichen, namensAehnlichkeit, bildAehnlichkeit, nummerErkannt, nummerParsen, streifenMachen, namensStreifen, preisHolen, kursHolen, kandidatenSuchen, setsAlle, setUebersicht, Z };
 })();
