@@ -1074,7 +1074,7 @@ function preisAusDetails(d, usdEur){
   const va = d.variants || {};
   const gibtEs = { 'Normal': va.normal !== false, 'Holo': va.holo !== false, 'Reverse Holo': va.reverse !== false, '1. Edition': va.firstEdition !== false };
   const haupt = gibtEs['Normal'] ? 'Normal' : gibtEs['Holo'] ? 'Holo' : gibtEs['1. Edition'] ? '1. Edition' : 'Normal';
-  const vonCm = {}, vonTp = {};
+  const vonCm = {}, vonTp = {}; let tpAb = null;
   if (cm) {
     // Der Cardmarket-Grundpreis gilt für die Hauptausführung (bei Promos und alten Holos ist das die Holo-Karte).
     // Als Wert zählt, wofür die Karte zuletzt wirklich verkauft wurde (30-Tage-Schnitt), nicht der höhere Trend.
@@ -1085,6 +1085,8 @@ function preisAusDetails(d, usdEur){
   }
   if (tp) {
     const tpWert = (k) => { const v = tp[k]; if (!v) return null; const z = [v.marketPrice, v.midPrice, v.lowPrice].find(x => typeof x === 'number' && x > 0); return z ? z * usdEur : null; };
+    const tpLow = (k) => { const v = tp[k]; return v && typeof v.lowPrice === 'number' && v.lowPrice > 0 ? v.lowPrice * usdEur : null; };
+    tpAb = tpLow('normal') || tpLow('holofoil') || tpLow('unlimited-holofoil') || tpLow('unlimited') || tpLow('1st-edition-holofoil');
     vonTp['Normal'] = tpWert('normal') || tpWert('unlimited');
     vonTp['Holo'] = tpWert('holofoil') || tpWert('unlimited-holofoil');
     vonTp['Reverse Holo'] = tpWert('reverse-holofoil');
@@ -1094,45 +1096,50 @@ function preisAusDetails(d, usdEur){
   let varianten = [], unsicher = false; const quellen = new Set();
   for (const name of namen) {
     const a = vonCm[name] || null, b = vonTp[name] || null; if (!a && !b) continue;
-    let eur = a || b, quelle = a ? 'Cardmarket' : 'TCGplayer', streit = false;
-    // Widersprechen sich die Quellen stark (mehr als das Dreifache und mehr als 1 €), ist meist ein Eintrag falsch verknüpft: dann gilt der niedrigere.
-    if (a && b && Math.max(a, b) / Math.min(a, b) > 3 && Math.abs(a - b) > 1) { eur = Math.min(a, b); quelle = a < b ? 'Cardmarket' : 'TCGplayer'; streit = true; }
-    varianten.push({ name: name, eur: eur, quelle: quelle, gibtEs: gibtEs[name], streit: streit });
+    // Vorsichtig gerechnet: bei zwei Quellen zählt die tiefere; die Spanne von–bis zeigt, wie weit sie auseinanderliegen.
+    const von = a && b ? Math.min(a, b) : (a || b), bis = a && b ? Math.max(a, b) : (a || b);
+    const quelle = a && b ? (a <= b ? 'Cardmarket' : 'TCGplayer') : (a ? 'Cardmarket' : 'TCGplayer');
+    const streit = !!(a && b) && bis / von > 3 && bis - von > 1;
+    varianten.push({ name: name, eur: von, von: von, bis: bis, cm: a, tp: b, quelle: quelle, gibtEs: gibtEs[name], streit: streit });
   }
   const echte = varianten.filter(v => v.gibtEs); if (echte.length) varianten = echte;
   if (!varianten.length) return null;
-  varianten.forEach(v => { quellen.add(v.quelle); if (v.streit) unsicher = true; });
+  varianten.forEach(v => { if (v.cm) quellen.add('Cardmarket'); if (v.tp) quellen.add('TCGplayer'); if (v.streit) unsicher = true; });
   const hauptV = varianten.find(v => v.name === haupt) || varianten[0];
-  const cmHaupt = cm && hauptV.quelle === 'Cardmarket' && hauptV.name === haupt;
+  const cmHaupt = cm && hauptV.cm && hauptV.name === haupt;
   return { eur: varianten[0].eur, stand: (cm && cm.updated) || (tp && tp.updated) || '', varianten: varianten, unsicher: unsicher, quelle: [...quellen].join(' und '),
-    ab: cmHaupt && typeof cm.low === 'number' && cm.low > 0 ? cm.low : null, trend: cmHaupt && typeof cm.trend === 'number' && cm.trend > 0 ? cm.trend : null };
+    ab: [cmHaupt && typeof cm.low === 'number' && cm.low > 0 ? cm.low : null, tpAb].filter(Boolean).sort((x, y) => x - y)[0] || null, trend: cmHaupt && typeof cm.trend === 'number' && cm.trend > 0 ? cm.trend : null };
 }
 async function wertEintragen(k, el){
   try {
-    const [preis, kurs] = await Promise.all([preisHolen(k), kursHolen()]);
+    const preis = await preisHolen(k);
     if (!preis) { el.textContent = 'kein Preis bekannt' + (k.setId ? '' : ' (Karte ohne Nummer)'); return; }
     // Glänzende Karte? Dann zählt der Holo-Preis, wenn es einen gibt.
     const glanz = /holo|glänz|shiny|full art|illustration|rainbow|gold/i.test((k.besonderheit || '') + ' ' + (k.seltenheit || ''));
     const haupt = (glanz && preis.varianten.find(v => v.name === 'Holo')) || preis.varianten[0];
     const n = k.anzahl || 1;
-    el.innerHTML = '<strong>' + esc(geld(haupt.eur, '€')) + '</strong>' + (k.jahr ? ' <span class="klein">(Ausgabe ' + esc(k.jahr) + (haupt.name !== 'Normal' ? ', ' + esc(haupt.name) : '') + ')</span>' : '') +
+    // Spanne vom günstigsten Angebot bis zum Verkaufsschnitt, bei Karten ab 2 € in ganzen Euro
+    const bis = haupt.eur, von = preis.ab && preis.ab < bis * 0.9 ? preis.ab : null;
+    const rund = (x, auf) => bis >= 2 ? String(auf ? Math.ceil(x) : Math.floor(x)) + ' €' : geld(x, '€');
+    const quellenText = [haupt.cm ? 'Cardmarket (Europa) ' + geld(haupt.cm, '€') : '', haupt.tp ? 'TCGplayer (USA) ' + geld(haupt.tp, '€') : ''].filter(Boolean).join(', ');
+    el.innerHTML = '<strong>' + (von ? 'etwa ' + esc(rund(von, false)) + ' bis ' + esc(rund(bis, true)) : esc(geld(bis, '€'))) + '</strong>' + (k.jahr ? ' <span class="klein">(Ausgabe ' + esc(k.jahr) + (haupt.name !== 'Normal' ? ', ' + esc(haupt.name) : '') + ')</span>' : '') +
       (preis.varianten.length > 1 ? '<br><span class="klein">Je nach Ausführung: ' + preis.varianten.map(v => esc(v.name) + ' ' + esc(geld(v.eur, '€'))).join(' · ') + '</span>' : '') +
-      (n > 1 ? '<br><span class="klein">' + n + ' Stück zusammen: ' + esc(geld(haupt.eur * n, '€')) + '</span>' : '') +
-      '<br><span class="klein">So viel wurde für genau diese Karte (Set und Nummer) zuletzt im Schnitt bezahlt, laut ' + esc(preis.quelle) + (preis.stand ? ', Stand ' + esc(datumText(preis.stand)) : '') + '.' +
-      (preis.ab || preis.trend ? ' ' + [preis.ab ? 'Günstigstes Angebot ' + esc(geld(preis.ab, '€')) : '', preis.trend ? 'Cardmarket-Trend ' + esc(geld(preis.trend, '€')) : ''].filter(Boolean).join(', ') + '.' : '') +
-      ' Alter und Seltenheit stecken schon im Preis; der Zustand entscheidet den Rest.' +
-      (preis.unsicher ? ' Die beiden Preisquellen widersprechen sich bei dieser Karte stark, darum zählt der niedrigere Preis.' : '') + '</span>';
+      (n > 1 ? '<br><span class="klein">' + n + ' Stück zusammen mindestens ' + esc(geld(haupt.eur * n, '€')) + '</span>' : '') +
+      '<br><span class="klein">Zuletzt im Schnitt bezahlt für genau diese Karte (Set und Nummer): ' + esc(quellenText) + (preis.stand ? ', Stand ' + esc(datumText(preis.stand)) : '') + '.' +
+      (preis.ab ? ' Günstigstes Angebot ' + esc(geld(preis.ab, '€')) + '.' : '') +
+      (preis.unsicher ? ' Die Quellen widersprechen sich stark, darum zählt die tiefere.' : '') +
+      ' Der Zustand entscheidet den Rest: mit Kratzern oder Knicken deutlich weniger.</span>';
   } catch (e) { el.textContent = 'Preis gerade nicht abrufbar'; }
 }
 async function preisHolen(k){
   if (!k.setId || !k.localId) return null;
   const id = k.setId + '-' + k.localId, sprache = k.sprache === 'Englisch' ? 'en' : 'de';
-  const c = lokalLesen('ks_preis5_' + id); if (c && Date.now() - c.zeit < 43200e3) return c.preis;
+  const c = lokalLesen('ks_preis6_' + id); if (c && Date.now() - c.zeit < 43200e3) return c.preis;
   const kurse = await kurseHolen();
   let preis = null;
   try { preis = preisAusDetails(await karteDetails(id, sprache), kurse.usdEur); } catch (e) { preis = null; }
   if (!preis && sprache === 'de') { try { preis = preisAusDetails(await karteDetails(id, 'en'), kurse.usdEur); } catch (e) {} }
-  lokalSchreiben('ks_preis5_' + id, { zeit: Date.now(), preis: preis });
+  lokalSchreiben('ks_preis6_' + id, { zeit: Date.now(), preis: preis });
   return preis;
 }
 function geld(wert, waehrung){ return wert.toLocaleString('de-CH', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + waehrung; }
@@ -1146,7 +1153,7 @@ async function sammlungswertZeigen(knopfEl){
       const p = await preisHolen(k); if (p) summe += p.eur * (k.anzahl || 1); else ohne++;
     }
     const el = $('#sammlungswert'); el.hidden = false;
-    el.innerHTML = 'Deine Sammlung ist ungefähr <strong>' + esc(geld(summe, '€')) + '</strong> wert.' + (ohne ? ' Für ' + ohne + ' Karte' + (ohne > 1 ? 'n' : '') + ' gibt es keinen Preis.' : '');
+    el.innerHTML = 'Deine Sammlung ist vorsichtig gerechnet ungefähr <strong>' + esc(geld(summe, '€')) + '</strong> wert.' + (ohne ? ' Für ' + ohne + ' Karte' + (ohne > 1 ? 'n' : '') + ' gibt es keinen Preis.' : '');
     neuAnimieren(el, 'pop');
   } finally { knopfEl.disabled = false; knopfEl.textContent = urtext; }
 }
