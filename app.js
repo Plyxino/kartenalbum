@@ -641,6 +641,7 @@ function ergebnisGrund(foto){
 }
 function kandidatenZeigen(erg, foto, nummer, hinweis){
   Z.aktuell = null;
+  piep('frage');
   ergebnisGrund(foto);
   $('#ergName').textContent = 'Nummer ' + nummer.anzeige;
   $('#ergZeile1').textContent = hinweis || (erg.genau ? 'Mehrere Sets passen. Welche ist es?' : 'Kein Set mit genau dieser Gesamtzahl gefunden. Vielleicht eine davon:');
@@ -662,6 +663,7 @@ function kandidatenZeigen(erg, foto, nummer, hinweis){
   a.appendChild(knopf('Weiter scannen', 'leise', () => scanZuruecksetzen(nummer.anzeige)));
 }
 function ergebnisLeer(nummer, foto){
+  piep('frage');
   ergebnisGrund(foto);
   Z.aktuell = null;
   $('#ergName').textContent = 'Karte ' + nummer.anzeige;
@@ -834,9 +836,9 @@ function audioAn(){ try { if (!audio) audio = new (window.AudioContext || window
 function piep(art){
   if (!audio || ruhig) return;
   const t = audio.currentTime;
-  const toene = art === 'neu' ? [[660, 0, .12], [990, .13, .2]] : art === 'doppelt' ? [[220, 0, .22], [170, .2, .3]] : [[1200, 0, .05]];
+  const toene = art === 'neu' ? [[660, 0, .12], [990, .13, .2]] : art === 'doppelt' ? [[220, 0, .22], [170, .2, .3]] : art === 'frage' ? [[523, 0, .11], [392, .16, .26]] : [[1200, 0, .05]];
   toene.forEach(([f, s, d]) => {
-    const o = audio.createOscillator(), g = audio.createGain(); o.type = art === 'doppelt' ? 'square' : 'sine'; o.frequency.value = f;
+    const o = audio.createOscillator(), g = audio.createGain(); o.type = art === 'doppelt' ? 'square' : art === 'frage' ? 'triangle' : 'sine'; o.frequency.value = f;
     g.gain.setValueAtTime(0.0001, t + s); g.gain.exponentialRampToValueAtTime(art === 'tick' ? 0.08 : 0.2, t + s + .01); g.gain.exponentialRampToValueAtTime(0.0001, t + s + d);
     o.connect(g); g.connect(audio.destination); o.start(t + s); o.stop(t + s + d + .03);
   });
@@ -1067,12 +1069,17 @@ function preisAusDetails(d, usdEur){
   const cm = p.cardmarket || null, tp = p.tcgplayer || null; usdEur = usdEur || 0.86;
   const nimm = (...k) => { for (const x of k) { const v = cm[x]; if (typeof v === 'number' && v > 0) return v; } return null; };
   const namen = ['Normal', 'Holo', 'Reverse Holo', '1. Edition'];
+  // Welche Ausführungen gibt es laut Datenbank? Die erste davon ist die Hauptausführung.
+  const va = d.variants || {};
+  const gibtEs = { 'Normal': va.normal !== false, 'Holo': va.holo !== false, 'Reverse Holo': va.reverse !== false, '1. Edition': va.firstEdition !== false };
+  const haupt = gibtEs['Normal'] ? 'Normal' : gibtEs['Holo'] ? 'Holo' : gibtEs['1. Edition'] ? '1. Edition' : 'Normal';
   const vonCm = {}, vonTp = {};
   if (cm) {
-    vonCm['Normal'] = nimm('trend', 'avg', 'avg7', 'avg30', 'low');
-    vonCm['Holo'] = nimm('trend-holo', 'avg-holo', 'avg7-holo', 'avg30-holo');
+    // Der Cardmarket-Grundpreis gilt für die Hauptausführung (bei Promos und alten Holos ist das die Holo-Karte).
+    vonCm[haupt] = nimm('trend', 'avg', 'avg7', 'avg30', 'low');
+    if (haupt !== 'Holo' && gibtEs['Holo']) vonCm['Holo'] = nimm('trend-holo', 'avg-holo', 'avg7-holo', 'avg30-holo');
     vonCm['Reverse Holo'] = nimm('trend-reverse', 'avg-reverse', 'avg7-reverse', 'avg30-reverse');
-    vonCm['1. Edition'] = nimm('trend-firstEdition', 'avg-firstEdition', 'avg7-firstEdition');
+    if (haupt !== '1. Edition') vonCm['1. Edition'] = nimm('trend-firstEdition', 'avg-firstEdition', 'avg7-firstEdition');
   }
   if (tp) {
     const tpWert = (k) => { const v = tp[k]; if (!v) return null; const z = [v.marketPrice, v.midPrice, v.lowPrice].find(x => typeof x === 'number' && x > 0); return z ? z * usdEur : null; };
@@ -1080,17 +1087,14 @@ function preisAusDetails(d, usdEur){
     vonTp['Holo'] = tpWert('holofoil') || tpWert('unlimited-holofoil');
     vonTp['Reverse Holo'] = tpWert('reverse-holofoil');
     vonTp['1. Edition'] = tpWert('1st-edition-holofoil') || tpWert('1st-edition');
+    if (!vonTp[haupt] && haupt !== 'Holo' && !gibtEs['Holo'] && vonTp['Holo']) { vonTp[haupt] = vonTp['Holo']; vonTp['Holo'] = null; }
   }
-  // Ausführungen, die es laut Datenbank für diese Karte gar nicht gibt, weglassen
-  const va = d.variants || {};
-  const gibtEs = { 'Normal': va.normal !== false, 'Holo': va.holo !== false, 'Reverse Holo': va.reverse !== false, '1. Edition': va.firstEdition !== false };
-  // Gibt es die Karte gar nicht als Normal, ist der Cardmarket-Grundpreis der Preis der einzigen Ausführung (Holo oder 1. Edition)
-  if (!gibtEs['Normal'] && vonCm['Normal']) { const ziel = namen.find(n => n !== 'Normal' && gibtEs[n]); if (ziel && !vonCm[ziel]) vonCm[ziel] = vonCm['Normal']; }
-  let varianten = [], unsicher = false, quellen = new Set();
+  let varianten = [], unsicher = false; const quellen = new Set();
   for (const name of namen) {
     const a = vonCm[name] || null, b = vonTp[name] || null; if (!a && !b) continue;
     let eur = a || b, quelle = a ? 'Cardmarket' : 'TCGplayer', streit = false;
-    if (a && b && Math.max(a, b) / Math.min(a, b) > 3) { eur = Math.min(a, b); quelle = a < b ? 'Cardmarket' : 'TCGplayer'; streit = true; }
+    // Widersprechen sich die Quellen stark (mehr als das Dreifache und mehr als 1 €), ist meist ein Eintrag falsch verknüpft: dann gilt der niedrigere.
+    if (a && b && Math.max(a, b) / Math.min(a, b) > 3 && Math.abs(a - b) > 1) { eur = Math.min(a, b); quelle = a < b ? 'Cardmarket' : 'TCGplayer'; streit = true; }
     varianten.push({ name: name, eur: eur, quelle: quelle, gibtEs: gibtEs[name], streit: streit });
   }
   const echte = varianten.filter(v => v.gibtEs); if (echte.length) varianten = echte;
@@ -1116,12 +1120,12 @@ async function wertEintragen(k, el){
 async function preisHolen(k){
   if (!k.setId || !k.localId) return null;
   const id = k.setId + '-' + k.localId, sprache = k.sprache === 'Englisch' ? 'en' : 'de';
-  const c = lokalLesen('ks_preis3_' + id); if (c && Date.now() - c.zeit < 43200e3) return c.preis;
+  const c = lokalLesen('ks_preis4_' + id); if (c && Date.now() - c.zeit < 43200e3) return c.preis;
   const kurse = await kurseHolen();
   let preis = null;
   try { preis = preisAusDetails(await karteDetails(id, sprache), kurse.usdEur); } catch (e) { preis = null; }
   if (!preis && sprache === 'de') { try { preis = preisAusDetails(await karteDetails(id, 'en'), kurse.usdEur); } catch (e) {} }
-  lokalSchreiben('ks_preis3_' + id, { zeit: Date.now(), preis: preis });
+  lokalSchreiben('ks_preis4_' + id, { zeit: Date.now(), preis: preis });
   return preis;
 }
 function geld(wert, waehrung){ return wert.toLocaleString('de-CH', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + waehrung; }
