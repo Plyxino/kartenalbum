@@ -1008,6 +1008,7 @@ function detailZeigen(k){
   const html = '<h2>' + esc(k.name) + '</h2><div class="detail"><div class="bilder">' + (bilder || '<div class="platz">kein Foto</div>') + '</div><dl>' + reihen.map(r => '<dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd>').join('') + '<dt>Wert</dt><dd class="wert" id="detailWert">wird berechnet …</dd></dl></div>';
   const knoepfe = [knopf('Schließen', 'haupt', dialogSchliessen)];
   if (k.setId) knoepfe.push(knopf('Ganzes Set ansehen', 'zweit', () => setUebersicht(k)));
+  if (k.setId) knoepfe.push(knopf('Preis bei Cardmarket nachsehen', 'zweit', () => window.open('https://www.cardmarket.com/de/Pokemon/Products/Search?searchString=' + encodeURIComponent(k.name + ' ' + (k.localId || '')), '_blank', 'noopener')));
   if ((k.anzahl || 1) > 1) knoepfe.push(knopf('Ein Exemplar entfernen', 'gefahr', () => entfernen(k, false)));
   knoepfe.push(knopf('Löschen', 'gefahr', () => loeschenFragen(k)));
   dialogZeigen(html, knoepfe);
@@ -1110,9 +1111,9 @@ async function wertEintragen(k, el){
     const glanz = /holo|glänz|shiny|full art|illustration|rainbow|gold/i.test((k.besonderheit || '') + ' ' + (k.seltenheit || ''));
     const haupt = (glanz && preis.varianten.find(v => v.name === 'Holo')) || preis.varianten[0];
     const n = k.anzahl || 1;
-    el.innerHTML = '<strong>' + esc(geld(haupt.eur * kurs, 'CHF')) + '</strong> · ' + esc(geld(haupt.eur, '€')) + (k.jahr ? ' <span class="klein">(Ausgabe ' + esc(k.jahr) + (haupt.name !== 'Normal' ? ', ' + esc(haupt.name) : '') + ')</span>' : '') +
-      (preis.varianten.length > 1 ? '<br><span class="klein">Je nach Ausführung: ' + preis.varianten.map(v => esc(v.name) + ' ' + esc(geld(v.eur * kurs, 'CHF'))).join(' · ') + '</span>' : '') +
-      (n > 1 ? '<br><span class="klein">' + n + ' Stück zusammen: ' + esc(geld(haupt.eur * kurs * n, 'CHF')) + ' · ' + esc(geld(haupt.eur * n, '€')) + '</span>' : '') +
+    el.innerHTML = '<strong>' + esc(geld(haupt.eur, '€')) + '</strong>' + (k.jahr ? ' <span class="klein">(Ausgabe ' + esc(k.jahr) + (haupt.name !== 'Normal' ? ', ' + esc(haupt.name) : '') + ')</span>' : '') +
+      (preis.varianten.length > 1 ? '<br><span class="klein">Je nach Ausführung: ' + preis.varianten.map(v => esc(v.name) + ' ' + esc(geld(v.eur, '€'))).join(' · ') + '</span>' : '') +
+      (n > 1 ? '<br><span class="klein">' + n + ' Stück zusammen: ' + esc(geld(haupt.eur * n, '€')) + '</span>' : '') +
       '<br><span class="klein">Durchschnittspreis von ' + esc(preis.quelle) + ' für genau diese Karte (Set und Nummer)' + (preis.stand ? ', Stand ' + esc(datumText(preis.stand)) : '') + '. Alter und Seltenheit stecken schon im Preis; der Zustand entscheidet den Rest.' +
       (preis.unsicher ? ' Die beiden Preisquellen widersprechen sich bei dieser Karte stark, darum zählt der niedrigere Preis.' : '') + '</span>';
   } catch (e) { el.textContent = 'Preis gerade nicht abrufbar'; }
@@ -1139,7 +1140,7 @@ async function sammlungswertZeigen(knopfEl){
       const p = await preisHolen(k); if (p) summe += p.eur * (k.anzahl || 1); else ohne++;
     }
     const el = $('#sammlungswert'); el.hidden = false;
-    el.innerHTML = 'Deine Sammlung ist ungefähr <strong>' + esc(geld(summe * kurs, 'CHF')) + '</strong> wert (' + esc(geld(summe, '€')) + ').' + (ohne ? ' Für ' + ohne + ' Karte' + (ohne > 1 ? 'n' : '') + ' gibt es keinen Preis.' : '');
+    el.innerHTML = 'Deine Sammlung ist ungefähr <strong>' + esc(geld(summe, '€')) + '</strong> wert.' + (ohne ? ' Für ' + ohne + ' Karte' + (ohne > 1 ? 'n' : '') + ' gibt es keinen Preis.' : '');
     neuAnimieren(el, 'pop');
   } finally { knopfEl.disabled = false; knopfEl.textContent = urtext; }
 }
@@ -1173,5 +1174,5 @@ async function start(){
 }
 start();
 // Nur zum Testen am PC (localhost): Lesefunktionen von außen erreichbar machen.
-if (location.hostname === 'localhost') window.__kartenTest = { preisAusDetails, kurseHolen, nummerAusKarte, kopfLesen, namenAbgleichen, namensAehnlichkeit, bildAehnlichkeit, nummerErkannt, nummerParsen, streifenMachen, namensStreifen, preisHolen, kursHolen, kandidatenSuchen, setsAlle, setUebersicht, Z };
+if (location.hostname === 'localhost') window.__kartenTest = { detailZeigen, preisAusDetails, kurseHolen, nummerAusKarte, kopfLesen, namenAbgleichen, namensAehnlichkeit, bildAehnlichkeit, nummerErkannt, nummerParsen, streifenMachen, namensStreifen, preisHolen, kursHolen, kandidatenSuchen, setsAlle, setUebersicht, Z };
 })();
